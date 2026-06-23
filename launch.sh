@@ -1,7 +1,9 @@
 echo "============ launch.sh Started at: $(date) ==============="
 
-source ~/.bashrc
-conda activate mlab
+if command -v conda >/dev/null 2>&1; then
+	source ~/.bashrc
+	conda activate mlab
+fi
 
 TASK_ENV=$1 # llm-merging
 MODEL=$2 # o1-mini, model for implementing the idea
@@ -18,9 +20,23 @@ else
 	MAX_API_COST=10
 	MAX_STEPS=50
 fi
+MAX_HOURS=${MLAB_MAX_HOURS:-$MAX_HOURS}
+MAX_API_COST=${MLAB_MAX_API_COST:-$MAX_API_COST}
+MAX_STEPS=${MLAB_MAX_STEPS:-$MAX_STEPS}
 
 # ANCHORS=("ties" "dare" "emrmerging")
-PYTHON_PATH="/home/yunxiang/.conda/envs/${TASK_ENV}/bin/python"
+if [ -n "$TASK_PYTHON_PATH" ]; then
+	PYTHON_PATH="$TASK_PYTHON_PATH"
+elif [ -x ".venv-${TASK_ENV}/bin/python" ]; then
+	PYTHON_PATH="$(pwd)/.venv-${TASK_ENV}/bin/python"
+elif [[ "${TASK_ENV}" == "backdoor-trigger-recovery" && -x ".venv-backdoor/bin/python" ]]; then
+	PYTHON_PATH="$(pwd)/.venv-backdoor/bin/python"
+elif command -v conda >/dev/null 2>&1; then
+	PYTHON_PATH="$(conda info --base)/envs/${TASK_ENV}/bin/python"
+else
+	PYTHON_PATH="python"
+fi
+RUNNER_PYTHON=${RUNNER_PYTHON:-$(pwd)/.venv-mlab/bin/python}
 
 if [ "$OPTION" ]; then
 	TASK=${TASK_ENV}--${OPTION}--${IDEA_PROPOSAL_MODEL}
@@ -34,11 +50,12 @@ echo "max steps: ${MAX_STEPS}; max run time: ${MAX_TIME} seconds; max api cost: 
 
 # TASK_ENV=$(echo "${TASK}" | awk -F'--' '{print $1}') # split by '--' to extract TASK name
 RUN_ID=$(date +"%m%d%H%M%S")_$$
-ERROR_LOG_DIR="logs/error/${TASK}/${MODEL}"
-LOG_DIR="logs/${TASK}/${MODEL}/${RUN_ID}"
+MODEL_DIR=$(echo "${MODEL}" | tr '/:' '__')
+ERROR_LOG_DIR="logs/error/${TASK}/${MODEL_DIR}"
+LOG_DIR="logs/${TASK}/${MODEL_DIR}/${RUN_ID}"
 mkdir -p ${LOG_DIR}
 LOG_FILE="${LOG_DIR}/run.log"
-WORKSPACE_DIR="workspace/${TASK}/${MODEL}/${RUN_ID}"
+WORKSPACE_DIR="workspace/${TASK}/${MODEL_DIR}/${RUN_ID}"
 BENCHMARK_DIR="MLAgentBench/benchmarks"
 
 if [ ! -d ${BENCHMARK_DIR}/${TASK} ]; then
@@ -51,7 +68,7 @@ find ${BENCHMARK_DIR}/${TASK}/env/ -name "__pycache__" -type d -exec rm -r {} + 
 
 # --feedback-llm-name this llm is used for generating post-hoc explanation (summary) of the method implemented by code
 echo ${LOG_FILE}
-nohup python -u -m MLAgentBench.runner \
+nohup ${RUNNER_PYTHON} -u -m MLAgentBench.runner \
 	--python ${PYTHON_PATH} \
 	--task ${TASK} \
 	--device ${GPU_ID} \
@@ -59,7 +76,7 @@ nohup python -u -m MLAgentBench.runner \
 	--work-dir ${WORKSPACE_DIR} \
 	--llm-name ${MODEL} \
 	--edit-script-llm-name ${MODEL} \
-	--feedback-llm-name "o1" \
+	--feedback-llm-name "${FEEDBACK_MODEL_OVERRIDE:-$MODEL}" \
 	--fast-llm-name ${MODEL} \
 	--max-api-cost ${MAX_API_COST} \
 	--agent-max-steps ${MAX_STEPS} \

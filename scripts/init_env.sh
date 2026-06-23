@@ -1,7 +1,9 @@
 echo "============ init_env.sh Started at: $(date) ==============="
 
-source ~/.bashrc
-conda activate mlab
+if command -v conda >/dev/null 2>&1; then
+	source ~/.bashrc
+	conda activate mlab
+fi
 
 TASK_ENV=$1 # llm-merging
 MODEL=$2 # o1-mini, model for implementing the idea
@@ -71,5 +73,4 @@ else
 	echo "task environment exists for ${TASK}"
 	echo "skip initializing and more workers can be launched!"
 fi
-
 

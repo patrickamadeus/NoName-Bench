@@ -131,6 +131,16 @@ except Exception as e:
     pass
 
 try:
+    import openai
+    openrouter_client = openai.OpenAI(
+            base_url=os.getenv("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1"),
+            api_key=os.getenv("OPENROUTER_API_KEY"),
+            timeout=float(os.getenv("OPENROUTER_TIMEOUT", "60")),
+            )
+except Exception as e:
+    pass
+
+try:
     from azure.ai.inference import ChatCompletionsClient
     from azure.core.credentials import AzureKeyCredential
     from azure.ai.inference.models import SystemMessage, UserMessage
@@ -196,7 +206,14 @@ def log_to_file(log_file, prompt, completion, model, max_tokens_to_sample, num_p
         with open(cost_file, 'r') as reader:
             content = json.load(reader)
 
-    curr_cost = num_prompt_tokens * MODEL2PRICE[model]["input"] + num_sample_tokens * MODEL2PRICE[model]["output"] 
+    if model.startswith("openrouter:"):
+        price = {
+                "input": float(os.getenv("OPENROUTER_INPUT_PRICE_PER_TOKEN", "0")),
+                "output": float(os.getenv("OPENROUTER_OUTPUT_PRICE_PER_TOKEN", "0")),
+                }
+    else:
+        price = MODEL2PRICE.get(model, {"input": 0, "output": 0})
+    curr_cost = num_prompt_tokens * price["input"] + num_sample_tokens * price["output"] 
     with open(cost_file, 'w') as writer:
         updated_content = {
                 "total_cost" : content.get("total_cost", 0) + curr_cost,
@@ -428,6 +445,35 @@ def complete_text_openai(prompt, stop_sequences=[], model="gpt-4o-mini", max_tok
         log_to_file(log_file, prompt, completion, model, max_tokens_to_sample, num_prompt_tokens=usage.prompt_tokens, num_sample_tokens=usage.completion_tokens)
     return completion
 
+def complete_text_openrouter(prompt, stop_sequences=[], model="openrouter:openai/gpt-oss-20b:free", max_tokens_to_sample=4000, temperature=0.5, log_file=None, **kwargs):
+    """Call OpenRouter through its OpenAI-compatible chat completions API."""
+    openrouter_model = model.split("openrouter:", 1)[1]
+    raw_request = {
+          "model": openrouter_model,
+          "temperature": temperature,
+          "max_tokens": max_tokens_to_sample,
+          "stop": stop_sequences or None,
+          **kwargs
+    }
+    headers = {}
+    site_url = os.getenv("OPENROUTER_SITE_URL")
+    app_name = os.getenv("OPENROUTER_APP_NAME", "NoName-Bench")
+    if site_url:
+        headers["HTTP-Referer"] = site_url
+    if app_name:
+        headers["X-Title"] = app_name
+
+    response = openrouter_client.chat.completions.create(
+            messages=[{"role": "user", "content": prompt}],
+            extra_headers=headers or None,
+            **raw_request,
+            )
+    completion = response.choices[0].message.content or ""
+    usage = response.usage
+    if log_file is not None:
+        log_to_file(log_file, prompt, completion, model, max_tokens_to_sample, num_prompt_tokens=usage.prompt_tokens, num_sample_tokens=usage.completion_tokens)
+    return completion
+
 def separate_thought_completion(text):
     match = re.search(r'<think>(.*?)</think>(.*)', text, re.DOTALL)
     if match:
@@ -481,6 +527,8 @@ def complete_text(prompt, log_file, model, **kwargs):
                 completion = complete_text_gemini(prompt, stop_sequences=["Observation:"], log_file=log_file, model=model, **kwargs)
             elif model.startswith("huggingface"):
                 completion = complete_text_hf(prompt, stop_sequences=["Observation:"], log_file=log_file, model=model, **kwargs)
+            elif model.startswith("openrouter:"):
+                completion = complete_text_openrouter(prompt, stop_sequences=["Observation:"], log_file=log_file, model=model, **kwargs)
             elif "/" in model:
                 # use CRFM API since this specifies organization like "openai/..."
                 completion = complete_text_crfm(prompt, stop_sequences=["Observation:"], log_file=log_file, model=model, **kwargs)
